@@ -1,0 +1,48 @@
+name: Canary release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:            # adds a "Run workflow" button on GitHub
+    inputs:
+      canary_error_rate:
+        description: "v2 error rate: 0 = healthy release, 0.3 = buggy release"
+        type: choice
+        options: ["0", "0.3"]
+        default: "0"
+
+jobs:
+  canary:
+    runs-on: ubuntu-latest
+    env:
+      # On a normal push there is no input, so we use 0 (healthy).
+      CANARY_ERROR_RATE: ${{ inputs.canary_error_rate || '0' }}
+
+    steps:
+      - name: Get the code
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Unit tests (CI)
+        run: pytest -v
+
+      - name: Start v1 (stable), v2 (canary) and the router
+        # "&" runs each one in the background; "> file 2>&1" saves its output to a log file.
+        run: |
+          python app.py --version v1 --port 5003 > v1.log 2>&1 &
+          python app.py --version v2 --port 5002 --error-rate "$CANARY_ERROR_RATE" > v2.log 2>&1 &
+          python router.py --port 8000 > router.log 2>&1 &
+
+      - name: Canary rollout (CD) - promote or roll back
+        run: python canary_controller.py --pause 0
+
+      - name: Show server logs
+        if: always()            # run this even if the rollout failed
+        run: tail -n 20 v1.log v2.log router.log
